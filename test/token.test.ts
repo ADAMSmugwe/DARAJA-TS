@@ -270,4 +270,59 @@ describe('TokenManager', () => {
       expect(timeRemaining).toBeLessThanOrEqual(3599000);
     });
   });
+
+  describe('distributed locking', () => {
+    it('should acquire lock, reuse token populated right before lock grant, and release lock', async () => {
+      let cached: string | null = null;
+      const storage: TokenStorage = {
+        set: jest.fn(async (tok: string) => {
+          cached = tok;
+        }),
+        get: jest.fn(async () => cached),
+        clear: jest.fn(async () => {
+          cached = null;
+        }),
+        isValid: jest.fn(async () => cached !== null),
+        acquireLock: jest.fn(async () => {
+          cached = 'token_from_pod_a';
+          return 'lock_pod_b';
+        }),
+        releaseLock: jest.fn(async () => undefined),
+      };
+
+      const httpClient = createHttpClient({ ...config, tokenStorage: storage });
+      const lockMock = new MockAdapter(httpClient);
+      const lockTm = new TokenManager(httpClient, { ...config, tokenStorage: storage });
+
+      const tok = await lockTm.refreshToken();
+      expect(tok).toBe('token_from_pod_a');
+      expect(lockMock.history.get.length).toBe(0);
+      expect(storage.releaseLock).toHaveBeenCalledWith('lock_pod_b');
+    });
+
+    it('should wait briefly when another pod holds the lock and return shared token', async () => {
+      jest.spyOn(utils, 'sleep').mockResolvedValue(undefined);
+      let getCount = 0;
+      const storage: TokenStorage = {
+        set: jest.fn(),
+        get: jest.fn(async () => {
+          getCount += 1;
+          return getCount >= 2 ? 'shared_pod_token' : null;
+        }),
+        clear: jest.fn(),
+        isValid: jest.fn(),
+        acquireLock: jest.fn(async () => null),
+        releaseLock: jest.fn(),
+      };
+
+      const httpClient = createHttpClient({ ...config, tokenStorage: storage });
+      const lockMock = new MockAdapter(httpClient);
+      const lockTm = new TokenManager(httpClient, { ...config, tokenStorage: storage });
+
+      const tok = await lockTm.refreshToken();
+      expect(tok).toBe('shared_pod_token');
+      expect(lockMock.history.get.length).toBe(0);
+      expect(storage.releaseLock).not.toHaveBeenCalled();
+    });
+  });
 });

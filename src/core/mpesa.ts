@@ -25,7 +25,8 @@ import {
   RequestOptions,
 } from './types';
 
-import { createHttpClient } from './client';
+import { createHttpClient, getClientCircuitBreaker } from './client';
+import type { CircuitState } from './circuit-breaker';
 import { createTokenManager, TokenManager } from './token';
 import { createStkService, StkService } from '../services/stk';
 import { createC2BService, C2BService } from '../services/c2b';
@@ -165,6 +166,10 @@ export class Mpesa {
 
   public getTokenExpiry(): number | null {
     return this.tokenManager.getTokenExpiry();
+  }
+
+  public getCircuitBreakerState(): CircuitState | null {
+    return getClientCircuitBreaker(this.httpClient)?.getState() ?? null;
   }
 
   private validateConfig(config: MpesaConfig): {

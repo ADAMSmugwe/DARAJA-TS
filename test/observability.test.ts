@@ -136,7 +136,10 @@ describe('Observability & Telemetry Hooks', () => {
     expect(events[0]).toBe('token:sandbox:3599');
     expect(events[1]).toMatch(/^request:[0-9a-f-]{36}:\/mpesa\/stkpushquery\/v1\/query:0$/);
     expect(events[2]).toMatch(/^error:[0-9a-f-]{36}:503:0$/);
-    expect(events[3]).toMatch(/^retry:[0-9a-f-]{36}:1:1000$/);
+    expect(events[3]).toMatch(/^retry:[0-9a-f-]{36}:1:\d+$/);
+    const retryDelay = Number(events[3].split(':').pop());
+    expect(retryDelay).toBeGreaterThanOrEqual(0);
+    expect(retryDelay).toBeLessThanOrEqual(1000);
     expect(events[4]).toMatch(/^request:[0-9a-f-]{36}:\/mpesa\/stkpushquery\/v1\/query:1$/);
     expect(events[5]).toMatch(/^response:[0-9a-f-]{36}:200:1$/);
   });

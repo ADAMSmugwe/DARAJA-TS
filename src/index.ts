@@ -6,6 +6,14 @@ export * from './core/errors';
 export * from './core/utils';
 export * from './core/result-codes';
 export { resolveCredentials } from './core/config';
+export { CircuitBreaker, isTransientCircuitError } from './core/circuit-breaker';
+export type {
+  CircuitState,
+  CircuitBreakerConfig,
+  CircuitStateChangeEvent,
+} from './core/circuit-breaker';
+export { MemoryIdempotencyStore, RedisIdempotencyStore } from './core/idempotency';
+export type { RedisIdempotencyStoreOptions } from './core/idempotency';
 export { MpesaClientPool } from './core/pool';
 export type { MpesaClientPoolOptions } from './core/pool';
 

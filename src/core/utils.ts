@@ -4,6 +4,7 @@ import {
   InvalidAmountError,
   InvalidUrlError,
   ValidationError,
+  RequestAbortedError,
 } from './errors';
 
 export function formatPhoneNumber(phone: string): string {
@@ -92,8 +93,37 @@ export function generateSecurityCredential(
   }
 }
 
-export function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
+export function sleep(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) {
+    return Promise.reject(new RequestAbortedError());
+  }
+
+  return new Promise((resolve, reject) => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+
+    const onAbort = (): void => {
+      if (timer !== undefined) {
+        clearTimeout(timer);
+        timer = undefined;
+      }
+      reject(new RequestAbortedError());
+    };
+
+    if (signal) {
+      signal.addEventListener('abort', onAbort, { once: true });
+    }
+
+    timer = setTimeout(
+      () => {
+        timer = undefined;
+        if (signal) {
+          signal.removeEventListener('abort', onAbort);
+        }
+        resolve();
+      },
+      Math.max(0, ms),
+    );
+  });
 }
 
 export function calculateBackoff(
@@ -104,6 +134,63 @@ export function calculateBackoff(
 ): number {
   const delay = initialDelay * Math.pow(multiplier, attempt);
   return Math.min(delay, maxDelay);
+}
+
+/**
+ * AWS-style Full Jitter exponential backoff to prevent synchronized retry storms.
+ * Returns a random integer delay in `[0, min(maxDelay, initialDelay * multiplier^attempt)]`.
+ */
+export function calculateJitteredBackoff(
+  attempt: number,
+  initialDelay: number,
+  maxDelay: number,
+  multiplier: number = 2,
+): number {
+  const cap = Math.max(0, Math.min(maxDelay, initialDelay * Math.pow(multiplier, attempt)));
+  return Math.floor(Math.random() * cap);
+}
+
+/**
+ * Parses an HTTP `Retry-After` header value (delta-seconds or HTTP-date) into milliseconds,
+ * clamped to `[0, maxDelayMs]`. Returns `null` if missing or invalid.
+ */
+export function parseRetryAfter(
+  headerValue: string | number | undefined,
+  maxDelayMs: number = 60000,
+): number | null {
+  if (headerValue === undefined || headerValue === null) {
+    return null;
+  }
+
+  const safeCap = Math.max(0, maxDelayMs);
+
+  if (typeof headerValue === 'number') {
+    if (!Number.isFinite(headerValue)) {
+      return null;
+    }
+    return Math.min(safeCap, Math.max(0, Math.round(headerValue * 1000)));
+  }
+
+  const trimmed = String(headerValue).trim();
+  if (!trimmed) {
+    return null;
+  }
+
+  if (/^-?\d+(?:\.\d+)?$/.test(trimmed)) {
+    const seconds = Number(trimmed);
+    if (!Number.isFinite(seconds)) {
+      return null;
+    }
+    return Math.min(safeCap, Math.max(0, Math.round(seconds * 1000)));
+  }
+
+  const timestampMs = Date.parse(trimmed);
+  if (!Number.isFinite(timestampMs)) {
+    return null;
+  }
+
+  const deltaMs = timestampMs - Date.now();
+  return Math.min(safeCap, Math.max(0, deltaMs));
 }
 
 const SENSITIVE_FIELDS = [

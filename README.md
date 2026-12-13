@@ -388,6 +388,107 @@ await client.stkPush({
 
 ---
 
+## Resilience Controls (`AbortSignal`, Circuit Breaker & Proxy/mTLS)
+
+Every `Mpesa` service method accepts `RequestOptions` (`signal`, `timeout`, `requestId`, `idempotencyKey`), and `MpesaConfig` supports an opt-in `CircuitBreaker` plus custom `httpAgent`/`httpsAgent`/`proxy` options:
+
+```typescript
+import https from 'https';
+import Mpesa, { CircuitBreakerOpenError, RequestAbortedError } from 'daraja-ts';
+
+const mpesa = new Mpesa({
+  consumerKey: process.env.MPESA_CONSUMER_KEY!,
+  consumerSecret: process.env.MPESA_CONSUMER_SECRET!,
+  shortcode: '174379',
+  passkey: process.env.MPESA_PASSKEY!,
+  environment: 'production',
+  circuitBreaker: { failureThreshold: 5, resetTimeoutMs: 30000 },
+  httpsAgent: new https.Agent({ keepAlive: true }),
+  // proxy: { protocol: 'http', host: 'proxy.internal', port: 8080 },
+  hooks: {
+    onCircuitStateChange: ({ from, to, failureCount }) => {
+      console.warn(`Daraja circuit ${from} -> ${to} (${failureCount} failures)`);
+    },
+  },
+});
+
+const controller = new AbortController();
+setTimeout(() => controller.abort(), 5000);
+
+try {
+  await mpesa.stkQuery({ checkoutRequestId: 'ws_CO_...' }, { signal: controller.signal });
+} catch (error) {
+  if (error instanceof RequestAbortedError) {
+    // Request or backoff timer aborted cleanly
+  } else if (error instanceof CircuitBreakerOpenError) {
+    // Fail fast while Daraja upstream is unhealthy
+  }
+}
+```
+
+---
+
+## Distributed Token Locking (Multi-Pod Redis)
+
+When deploying across multiple Node.js pods/containers with `RedisTokenStorage`, `TokenManager` automatically uses atomic `SET ... PX ... NX` distributed locking (with token-verified Lua release) so only one pod calls Daraja OAuth on cache expiry while peers reuse the freshly minted token:
+
+```typescript
+import Redis from 'ioredis';
+import Mpesa, { RedisTokenStorage } from 'daraja-ts';
+
+const redis = new Redis(process.env.REDIS_URL!);
+const mpesa = new Mpesa({
+  consumerKey: process.env.MPESA_CONSUMER_KEY!,
+  consumerSecret: process.env.MPESA_CONSUMER_SECRET!,
+  shortcode: '174379',
+  passkey: process.env.MPESA_PASSKEY!,
+  environment: 'production',
+  tokenStorage: new RedisTokenStorage(redis),
+});
+```
+
+---
+
+## Financial Idempotency & B2C v3
+
+Attach an `IdempotencyStore` (`MemoryIdempotencyStore` or `RedisIdempotencyStore`) and pass `idempotencyKey` on money-moving calls (`stkPush`, `b2c`, `b2b`, `reverseTransaction`) to prevent duplicate charges on double-clicks or worker retries:
+
+```typescript
+import Redis from 'ioredis';
+import Mpesa, { RedisIdempotencyStore, IdempotencyConflictError } from 'daraja-ts';
+
+const mpesa = new Mpesa({
+  consumerKey: process.env.MPESA_CONSUMER_KEY!,
+  consumerSecret: process.env.MPESA_CONSUMER_SECRET!,
+  shortcode: '600000',
+  passkey: process.env.MPESA_PASSKEY!,
+  environment: 'production',
+  initiatorName: process.env.MPESA_INITIATOR_NAME!,
+  securityCredential: process.env.MPESA_SECURITY_CREDENTIAL!,
+  resultUrl: 'https://api.example.com/mpesa/b2c/result',
+  timeoutUrl: 'https://api.example.com/mpesa/b2c/timeout',
+  idempotencyStore: new RedisIdempotencyStore(new Redis(process.env.REDIS_URL!)),
+});
+
+try {
+  const payout = await mpesa.b2c(
+    {
+      amount: 1500,
+      phone: '0712345678',
+      apiVersion: 'v3', // Posts to /mpesa/b2c/v3/paymentrequest with OriginatorConversationID
+    },
+    { idempotencyKey: 'payout-invoice-2026-0042' },
+  );
+  console.log(payout.OriginatorConversationID);
+} catch (error) {
+  if (error instanceof IdempotencyConflictError) {
+    // Another worker is still processing this idempotencyKey
+  }
+}
+```
+
+---
+
 ## Error Handling
 
 The library exports granular custom error classes (`MpesaAuthError`, `MpesaResponseError`, `MpesaNetworkError`, `TimeoutError`, `MaxRetriesExceededError`, `ValidationError`, `InvalidPhoneNumberError`, `InvalidAmountError`, `InvalidUrlError`, `MissingConfigError`, `InvalidEnvironmentError`).
@@ -440,7 +541,13 @@ try {
 | `initiatorName` | `string` | `undefined` | Daraja API initiator username (for B2C / Transaction Status). |
 | `securityCredential` | `string` | `undefined` | RSA-encrypted initiator password from `generateSecurityCredential`. |
 | `logger` | `MpesaLogger` | `undefined` | Optional structured logger (`debug`, `info`, `warn`, `error`) with secret redaction. |
-| `hooks` | `MpesaHooks` | `undefined` | Optional telemetry lifecycle hooks (`onRequest`, `onResponse`, `onError`, `onRetry`, `onTokenRefresh`). |
+| `hooks` | `MpesaHooks` | `undefined` | Optional telemetry lifecycle hooks (`onRequest`, `onResponse`, `onError`, `onRetry`, `onTokenRefresh`, `onCircuitStateChange`). |
+| `circuitBreaker` | `CircuitBreakerConfig \| boolean` | `undefined` | Opt-in circuit breaker failing fast when transient 5xx/429/timeout failures exceed threshold. |
+| `httpAgent` | `http.Agent` | `undefined` | Custom HTTP agent (e.g., keep-alive pools). |
+| `httpsAgent` | `https.Agent` | `undefined` | Custom HTTPS agent (e.g., mTLS client certificates). |
+| `proxy` | `MpesaProxyConfig \| false` | `undefined` | Corporate HTTP/HTTPS proxy configuration forwarded to Axios. |
+| `idempotencyStore` | `IdempotencyStore` | `undefined` | Optional `MemoryIdempotencyStore` or `RedisIdempotencyStore` for money-moving call deduplication. |
+| `idempotencyTtlMs` | `number` | `86400000` | TTL (ms) for stored idempotency records (default 24 hours). |
 
 ---
 

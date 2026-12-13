@@ -5,6 +5,19 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.3.0] - 2026-12-12
+
+### Added
+- **Resilience Controls (`E4`):**
+  - Full-jitter exponential backoff (`calculateJitteredBackoff`) and capped `Retry-After` header parsing (`parseRetryAfter`, supporting delta-seconds and HTTP-date) in `executeWithRetry`.
+  - Per-request `AbortSignal` support (`RequestOptions.signal`), abortable `sleep(ms, signal)` cleanup, `RequestAbortedError`, and `ERR_CANCELED` mapping.
+  - Opt-in `CircuitBreaker` (`circuitBreaker` config on `MpesaConfig`, `Mpesa.getCircuitBreakerState()`, `onCircuitStateChange` hook, `CircuitBreakerOpenError`) that only trips on transient `5xx`/`429`/timeout/network failures and ignores `4xx` validation/auth errors.
+  - Custom `httpAgent`, `httpsAgent` (mTLS), and `proxy` forwarding to Axios.
+- **Distributed Token Locking, Idempotency & B2C v3 (`E5`):**
+  - Atomic `RedisTokenStorage.acquireLock` (`SET ... PX ... NX`) and token-verified Lua `releaseLock`, integrated into `TokenManager.refreshToken()` to prevent multi-pod OAuth storms.
+  - Pluggable `IdempotencyStore` (`MemoryIdempotencyStore` and `RedisIdempotencyStore`), `IdempotencyConflictError`, and automatic scoped deduplication/cleanup on money-moving endpoints (`stkPush`, `b2c`, `b2b`, `reverseTransaction`) when `idempotencyKey` is supplied.
+  - Daraja B2C `v3` support (`apiVersion: 'v3'` on `B2CRequest`) targeting `/mpesa/b2c/v3/paymentrequest` with guaranteed `OriginatorConversationID`.
+
 ## [2.2.0] - 2026-12-11
 
 ### Added

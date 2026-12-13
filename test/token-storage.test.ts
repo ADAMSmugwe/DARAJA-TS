@@ -108,6 +108,99 @@ describe('Token Storage Adapters', () => {
       expect(mockClient.setEx).toHaveBeenCalledWith('mpesa:token:access_token', 60, 'v4_token');
       expect(await storage.isValid()).toBe(false);
     });
+
+    it('should acquire and safely release distributed locks on ioredis', async () => {
+      const kv = new Map<string, string>();
+      const mockClient = {
+        setex: jest.fn().mockResolvedValue('OK'),
+        set: jest.fn(async (key: string, value: string, ...args: unknown[]) => {
+          if (args.includes('NX') && kv.has(key)) return null;
+          kv.set(key, value);
+          return 'OK';
+        }),
+        get: jest.fn(async (key: string) => kv.get(key) ?? null),
+        del: jest.fn(async (key: string) => (kv.delete(key) ? 1 : 0)),
+        eval: jest.fn(async (_script: string, _numKeys: number, key: string, token: string) => {
+          if (kv.get(key) === token) {
+            kv.delete(key);
+            return 1;
+          }
+          return 0;
+        }),
+      };
+
+      const storage = new RedisTokenStorage(mockClient, {
+        keyPrefix: 'dist',
+        scope: 'sandbox:abc',
+      });
+      const tokenA = await storage.acquireLock(5000);
+      expect(typeof tokenA).toBe('string');
+      expect(mockClient.set).toHaveBeenCalledWith(
+        'dist:sandbox:abc:lock',
+        tokenA,
+        'PX',
+        5000,
+        'NX',
+      );
+
+      // Second pod cannot acquire while locked
+      expect(await storage.acquireLock(5000)).toBeNull();
+
+      // Wrong token cannot unlock Pod A's lock
+      await storage.releaseLock('wrong-token');
+      expect(kv.get('dist:sandbox:abc:lock')).toBe(tokenA);
+
+      // Correct token unlocks
+      await storage.releaseLock(tokenA!);
+      expect(kv.has('dist:sandbox:abc:lock')).toBe(false);
+    });
+
+    it('should acquire/release locks on node-redis v4 and support fallback without eval', async () => {
+      const kv = new Map<string, string>();
+      const v4Client = {
+        setEx: jest.fn().mockResolvedValue('OK'),
+        set: jest.fn(async (key: string, value: string, opts?: { NX?: boolean }) => {
+          if (opts?.NX && kv.has(key)) return null;
+          kv.set(key, value);
+          return 'OK';
+        }),
+        get: jest.fn(async (key: string) => kv.get(key) ?? null),
+        del: jest.fn(async (key: string) => (kv.delete(key) ? 1 : 0)),
+        eval: jest.fn(async (_script: string, options: { keys: string[]; arguments: string[] }) => {
+          if (kv.get(options.keys[0]) === options.arguments[0]) {
+            kv.delete(options.keys[0]);
+            return 1;
+          }
+          return 0;
+        }),
+      };
+
+      const v4Storage = new RedisTokenStorage(v4Client);
+      const token = await v4Storage.acquireLock(4000);
+      expect(token).toBeTruthy();
+      expect(v4Client.set).toHaveBeenCalledWith('mpesa:token:default:lock', token, {
+        PX: 4000,
+        NX: true,
+      });
+      await v4Storage.releaseLock(token!);
+      expect(kv.has('mpesa:token:default:lock')).toBe(false);
+
+      // Fallback when eval is missing
+      const noEvalClient = {
+        set: jest.fn(async (key: string, value: string) => {
+          kv.set(key, value);
+          return 'OK';
+        }),
+        get: jest.fn(async (key: string) => kv.get(key) ?? null),
+        del: jest.fn(async (key: string) => (kv.delete(key) ? 1 : 0)),
+      };
+      const noEvalStorage = new RedisTokenStorage(noEvalClient);
+      const fallbackToken = await noEvalStorage.acquireLock(2000);
+      await noEvalStorage.releaseLock('wrong-token');
+      expect(noEvalClient.del).not.toHaveBeenCalled();
+      await noEvalStorage.releaseLock(fallbackToken!);
+      expect(noEvalClient.del).toHaveBeenCalledWith('mpesa:token:default:lock');
+    });
   });
 
   describe('MongoDBTokenStorage', () => {

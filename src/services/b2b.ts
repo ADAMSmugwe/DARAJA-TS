@@ -94,6 +94,7 @@ export class B2BService {
       {
         maxRetries: this.config.maxRetries ?? 3,
         idempotent: false,
+        supportsIdempotency: true,
       },
       requestOptions,
     );

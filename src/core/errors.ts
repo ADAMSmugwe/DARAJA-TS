@@ -43,10 +43,18 @@ export class MissingConfigError extends MpesaError {
 
 export class MpesaResponseError extends MpesaError {
   public readonly responseCode?: string;
+  public readonly retryAfter?: string;
 
-  constructor(message: string, responseCode?: string, statusCode?: number, details?: unknown) {
+  constructor(
+    message: string,
+    responseCode?: string,
+    statusCode?: number,
+    details?: unknown,
+    retryAfter?: string,
+  ) {
     super(`MPesa API Error: ${message}`, statusCode, details);
     this.responseCode = responseCode;
+    this.retryAfter = retryAfter;
   }
 }
 
@@ -87,5 +95,37 @@ export class InvalidAmountError extends MpesaError {
 export class InvalidEnvironmentError extends MpesaError {
   constructor(env: string) {
     super(`Invalid env: ${env}. Must be either 'sandbox' or 'production'`, 400);
+  }
+}
+
+export class CircuitBreakerOpenError extends MpesaError {
+  public readonly nextAttemptAt: number;
+  public readonly failureCount: number;
+
+  constructor(nextAttemptAt: number, failureCount: number) {
+    super(
+      `Circuit breaker is OPEN until ${new Date(nextAttemptAt).toISOString()} (${failureCount} recent failures)`,
+      503,
+      { nextAttemptAt, failureCount },
+    );
+    this.nextAttemptAt = nextAttemptAt;
+    this.failureCount = failureCount;
+  }
+}
+
+export class RequestAbortedError extends MpesaError {
+  constructor(message: string = 'Request was aborted') {
+    super(message, 499);
+  }
+}
+
+export class IdempotencyConflictError extends MpesaError {
+  public readonly idempotencyKey: string;
+
+  constructor(idempotencyKey: string) {
+    super(`A request with idempotency key "${idempotencyKey}" is already in progress`, 409, {
+      idempotencyKey,
+    });
+    this.idempotencyKey = idempotencyKey;
   }
 }
