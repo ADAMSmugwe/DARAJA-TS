@@ -1,6 +1,33 @@
 import { TokenStorage } from './token-storage';
+import type { CircuitBreakerConfig, CircuitStateChangeEvent } from './circuit-breaker';
 
 export type MpesaEnvironment = 'sandbox' | 'production';
+
+export type IdempotencyStatus = 'in_progress' | 'completed';
+
+export interface IdempotencyRecord<T = unknown> {
+  status: IdempotencyStatus;
+  response?: T;
+  createdAt: number;
+  expiresAt: number;
+}
+
+export interface IdempotencyStore {
+  get<T = unknown>(key: string): Promise<IdempotencyRecord<T> | null> | IdempotencyRecord<T> | null;
+  setInProgress(key: string, ttlMs: number): Promise<boolean> | boolean;
+  setCompleted<T = unknown>(key: string, response: T, ttlMs: number): Promise<void> | void;
+  delete(key: string): Promise<void> | void;
+}
+
+export interface MpesaProxyConfig {
+  protocol?: string;
+  host: string;
+  port: number;
+  auth?: {
+    username: string;
+    password: string;
+  };
+}
 
 export interface MpesaConfig {
   /**
@@ -37,6 +64,12 @@ export interface MpesaConfig {
   timeoutUrl?: string;
   logger?: MpesaLogger;
   hooks?: MpesaHooks;
+  circuitBreaker?: CircuitBreakerConfig | boolean;
+  httpAgent?: unknown;
+  httpsAgent?: unknown;
+  proxy?: MpesaProxyConfig | false;
+  idempotencyStore?: IdempotencyStore;
+  idempotencyTtlMs?: number;
 }
 
 export interface MpesaLogger {
@@ -98,11 +131,14 @@ export interface MpesaHooks {
   onError?(event: MpesaErrorEvent): void;
   onRetry?(event: MpesaRetryEvent): void;
   onTokenRefresh?(event: MpesaTokenRefreshEvent): void;
+  onCircuitStateChange?(event: CircuitStateChangeEvent): void;
 }
 
 export interface RequestOptions {
   requestId?: string;
   timeout?: number;
+  signal?: AbortSignal;
+  idempotencyKey?: string;
 }
 
 /**
@@ -194,6 +230,7 @@ export interface B2CRequest {
   resultUrl?: string;
   timeoutUrl?: string;
   originatorConversationId?: string;
+  apiVersion?: 'v1' | 'v3';
 }
 
 export interface B2CResponse {

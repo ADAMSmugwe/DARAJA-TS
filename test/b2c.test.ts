@@ -149,5 +149,16 @@ describe('B2C Service', () => {
 
       expect(mock.history.post.length).toBe(1);
     });
+
+    it('should reject invalid apiVersion with ValidationError', async () => {
+      await expect(
+        mpesa.b2c({
+          amount: 100,
+          phone: '0712345678',
+          apiVersion: 'v9' as unknown as 'v1',
+        }),
+      ).rejects.toThrow(ValidationError);
+      expect(mock.history.post.length).toBe(0);
+    });
   });
 });

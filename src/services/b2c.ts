@@ -1,4 +1,5 @@
 import { AxiosInstance } from 'axios';
+import * as crypto from 'crypto';
 import { B2CRequest, B2CResponse, MpesaConfig, RequestOptions } from '../core/types';
 import { TokenManager } from '../core/token';
 import { formatPhoneNumber, validateAmount, validateUrl } from '../core/utils';
@@ -31,7 +32,13 @@ export class B2CService {
       resultUrl,
       timeoutUrl,
       originatorConversationId,
+      apiVersion,
     } = params;
+
+    const version = apiVersion ?? 'v1';
+    if (version !== 'v1' && version !== 'v3') {
+      throw new ValidationError(`Invalid B2C apiVersion: ${String(version)}. Must be 'v1' or 'v3'`);
+    }
 
     validateAmount(amount);
     const formattedPhone = formatPhoneNumber(phone);
@@ -69,18 +76,25 @@ export class B2CService {
       Occasion: occasion || 'Payment',
     };
 
-    if (originatorConversationId) {
+    if (version === 'v3') {
+      requestBody.OriginatorConversationID =
+        originatorConversationId || requestOptions?.idempotencyKey || crypto.randomUUID();
+    } else if (originatorConversationId) {
       requestBody.OriginatorConversationID = originatorConversationId;
     }
+
+    const endpoint =
+      version === 'v3' ? '/mpesa/b2c/v3/paymentrequest' : '/mpesa/b2c/v1/paymentrequest';
 
     return authenticatedPost<B2CResponse>(
       this.httpClient,
       this.tokenManager,
-      '/mpesa/b2c/v1/paymentrequest',
+      endpoint,
       requestBody,
       {
         maxRetries: this.config.maxRetries ?? 3,
         idempotent: false,
+        supportsIdempotency: true,
       },
       requestOptions,
     );

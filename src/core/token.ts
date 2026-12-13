@@ -4,6 +4,7 @@ import { MpesaAuthError, MpesaResponseError } from './errors';
 import { executeWithRetry, safeInvokeHook, safeLog } from './client';
 import { createTokenStorageScope, MemoryTokenStorage, TokenStorage } from './token-storage';
 import { resolveCredentials } from './config';
+import { sleep } from './utils';
 
 export class TokenManager {
   private cachedToken: CachedToken | null = null;
@@ -52,6 +53,38 @@ export class TokenManager {
 
   public async refreshToken(): Promise<string> {
     try {
+      const acquireLock = this.storage.acquireLock;
+      const canLock =
+        typeof acquireLock === 'function' &&
+        (this.storage as { supportsLock?: boolean }).supportsLock !== false;
+
+      if (canLock) {
+        const lockToken = await acquireLock.call(this.storage, 10000);
+        if (lockToken) {
+          try {
+            const existing = await this.storage.get();
+            if (existing) {
+              this.hasFetchedToken = true;
+              return existing;
+            }
+            return await executeWithRetry(() => this.generateToken(), this.config.maxRetries ?? 3);
+          } finally {
+            await this.storage.releaseLock?.(lockToken);
+          }
+        }
+
+        // Another pod holds the lock; wait briefly for it to populate shared storage
+        for (let attempt = 0; attempt < 6; attempt++) {
+          const waitMs = 50 + Math.floor(Math.random() * 100);
+          await sleep(waitMs);
+          const sharedToken = await this.storage.get();
+          if (sharedToken) {
+            this.hasFetchedToken = true;
+            return sharedToken;
+          }
+        }
+      }
+
       const token = await executeWithRetry(() => this.generateToken(), this.config.maxRetries ?? 3);
 
       return token;

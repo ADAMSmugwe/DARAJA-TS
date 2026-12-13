@@ -40,6 +40,18 @@ export interface TokenStorage {
    * multiple tenants sharing one storage backend never overwrite each other's tokens.
    */
   withScope?(scope: string): TokenStorage;
+
+  /**
+   * Optional distributed lock acquisition (e.g. Redis SET PX NX).
+   * Returns a unique lock owner token if acquired, or `null` if locked by another worker.
+   */
+  acquireLock?(ttlMs?: number): Promise<string | null>;
+
+  /**
+   * Optional distributed lock release. Must verify ownership using `lockToken`
+   * so one pod can never accidentally unlock another pod's lock.
+   */
+  releaseLock?(lockToken: string): Promise<void>;
 }
 
 function calculateExpiryTimestamp(expiresIn: number): number {
@@ -95,9 +107,39 @@ export class MemoryTokenStorage implements TokenStorage {
 export interface RedisClientLike {
   setex?(key: string, seconds: number, value: string): Promise<unknown>;
   setEx?(key: string, seconds: number, value: string): Promise<unknown>;
-  set?(key: string, value: string, options?: { EX?: number }): Promise<unknown>;
+  set?(key: string, value: string, ...args: unknown[]): Promise<unknown>;
   get(key: string): Promise<string | null>;
   del(key: string): Promise<unknown>;
+  eval?(script: string, ...args: unknown[]): Promise<unknown>;
+}
+
+const RELEASE_LOCK_LUA = `
+if redis.call("get", KEYS[1]) == ARGV[1] then
+  return redis.call("del", KEYS[1])
+else
+  return 0
+end
+`;
+
+export async function redisSetNxPx(
+  client: RedisClientLike,
+  key: string,
+  value: string,
+  ttlMs: number,
+): Promise<boolean> {
+  if (typeof client.set !== 'function') {
+    throw new Error('Redis client must implement set() for atomic locking and idempotency');
+  }
+
+  const safeTtlMs = Math.max(1, Math.floor(ttlMs));
+  const usePositionalArgs =
+    typeof client.setex === 'function' && typeof client.setEx !== 'function';
+
+  const result = usePositionalArgs
+    ? await client.set(key, value, 'PX', safeTtlMs, 'NX')
+    : await client.set(key, value, { PX: safeTtlMs, NX: true });
+
+  return result === 'OK' || result === true;
 }
 
 /**
@@ -106,6 +148,7 @@ export interface RedisClientLike {
  * Requires: redis or ioredis package
  */
 export class RedisTokenStorage implements TokenStorage {
+  public readonly supportsLock: boolean;
   private readonly keyPrefix: string;
   private readonly scope?: string;
   private readonly client: RedisClientLike;
@@ -114,6 +157,7 @@ export class RedisTokenStorage implements TokenStorage {
     this.client = redisClient;
     this.keyPrefix = options.keyPrefix || 'mpesa:token';
     this.scope = options.scope;
+    this.supportsLock = typeof redisClient.set === 'function';
   }
 
   withScope(scope: string): TokenStorage {
@@ -127,6 +171,10 @@ export class RedisTokenStorage implements TokenStorage {
     return this.scope
       ? `${this.keyPrefix}:${this.scope}:access_token`
       : `${this.keyPrefix}:access_token`;
+  }
+
+  private getLockKey(): string {
+    return `${this.keyPrefix}:${this.scope ?? 'default'}:lock`;
   }
 
   async set(token: string, expiresIn: number): Promise<void> {
@@ -155,6 +203,35 @@ export class RedisTokenStorage implements TokenStorage {
   async isValid(): Promise<boolean> {
     const token = await this.get();
     return token !== null;
+  }
+
+  async acquireLock(ttlMs: number = 10000): Promise<string | null> {
+    const lockToken = crypto.randomUUID();
+    const acquired = await redisSetNxPx(this.client, this.getLockKey(), lockToken, ttlMs);
+    return acquired ? lockToken : null;
+  }
+
+  async releaseLock(lockToken: string): Promise<void> {
+    const lockKey = this.getLockKey();
+
+    if (typeof this.client.eval === 'function') {
+      const usePositionalArgs =
+        typeof this.client.setex === 'function' && typeof this.client.setEx !== 'function';
+      if (usePositionalArgs) {
+        await this.client.eval(RELEASE_LOCK_LUA, 1, lockKey, lockToken);
+      } else {
+        await this.client.eval(RELEASE_LOCK_LUA, {
+          keys: [lockKey],
+          arguments: [lockToken],
+        });
+      }
+      return;
+    }
+
+    const current = await this.client.get(lockKey);
+    if (current === lockToken) {
+      await this.client.del(lockKey);
+    }
   }
 }
 

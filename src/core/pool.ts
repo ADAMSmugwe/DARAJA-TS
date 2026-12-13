@@ -1,7 +1,8 @@
 import { MissingConfigError, ValidationError } from './errors';
 import { Mpesa } from './mpesa';
 import { TokenStorage } from './token-storage';
-import { MpesaConfig, MpesaHooks, MpesaLogger } from './types';
+import type { CircuitBreakerConfig } from './circuit-breaker';
+import { IdempotencyStore, MpesaConfig, MpesaHooks, MpesaLogger } from './types';
 
 export interface MpesaClientPoolOptions {
   /** Shared token storage backend automatically scoped per tenant (`environment:sha256(consumerKey)`). */
@@ -10,6 +11,12 @@ export interface MpesaClientPoolOptions {
   logger?: MpesaLogger;
   /** Default telemetry hooks inherited by registered tenants unless overridden. */
   hooks?: MpesaHooks;
+  /** Default circuit breaker configuration inherited by registered tenants unless overridden. */
+  circuitBreaker?: CircuitBreakerConfig | boolean;
+  /** Shared idempotency store inherited by registered tenants unless overridden. */
+  idempotencyStore?: IdempotencyStore;
+  /** Default idempotency TTL (ms) inherited by registered tenants unless overridden. */
+  idempotencyTtlMs?: number;
 }
 
 /**
